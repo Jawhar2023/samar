@@ -1,0 +1,13 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  font-family: 'Nunito', sans-serif;
+  background: linear-gradient(135deg, #fef7f0 0%, #f5e6e8 50%, #e8f4f8 100%);
+  min-height: 100vh;
+}
+
+.font-arabic {
+  font-family: 'Amiri', serif;
+}
