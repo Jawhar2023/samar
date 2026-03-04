@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import * as XLSX from 'xlsx'
 
 // 28 Arabic letters dataset — extend with { letter, name, transliteration, type?: 'letter'|'word' }
 const ARABIC_LETTERS = [
@@ -31,6 +32,64 @@ const ARABIC_LETTERS = [
   { letter: 'و', name: 'وَاو', transliteration: 'wāw' },
   { letter: 'ي', name: 'يَاء', transliteration: 'yāʾ' },
 ]
+
+// Lookup for letter names (when importing from Excel without name column)
+const LETTER_NAME_MAP = Object.fromEntries(ARABIC_LETTERS.map((l) => [l.letter, l.name]))
+const LETTER_TRANS_MAP = Object.fromEntries(ARABIC_LETTERS.map((l) => [l.letter, l.transliteration]))
+
+// Parse Excel file: expects columns "letter" and/or "word", optional "name", "transliteration"
+function parseExcelFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = (e) => {
+      try {
+        const data = new Uint8Array(e.target.result)
+        const workbook = XLSX.read(data, { type: 'array' })
+        const sheet = workbook.Sheets[workbook.SheetNames[0]]
+        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' })
+        if (!rows.length) {
+          resolve([])
+          return
+        }
+        const headers = rows[0].map((h) => String(h || '').trim().toLowerCase())
+        const letterCol = headers.findIndex((h) => h === 'letter' || h === 'حرف')
+        const wordCol = headers.findIndex((h) => h === 'word' || h === 'كلمة')
+        const nameCol = headers.findIndex((h) => h === 'name' || h === 'اسم')
+        const transCol = headers.findIndex((h) => h === 'transliteration' || h === 'نقحرة')
+
+        const items = []
+        for (let i = 1; i < rows.length; i++) {
+          const row = rows[i]
+          const letter = letterCol >= 0 ? String(row[letterCol] || '').trim() : ''
+          const word = wordCol >= 0 ? String(row[wordCol] || '').trim() : ''
+          const name = nameCol >= 0 ? String(row[nameCol] || '').trim() : ''
+          const transliteration = transCol >= 0 ? String(row[transCol] || '').trim() : ''
+
+          if (letter) {
+            items.push({
+              letter,
+              name: name || LETTER_NAME_MAP[letter] || letter,
+              transliteration: transliteration || LETTER_TRANS_MAP[letter] || '',
+              type: 'letter',
+            })
+          } else if (word) {
+            items.push({
+              letter: word,
+              name: name || word,
+              transliteration: transliteration || '',
+              type: 'word',
+            })
+          }
+        }
+        resolve(items)
+      } catch (err) {
+        reject(err)
+      }
+    }
+    reader.onerror = () => reject(new Error('Failed to read file'))
+    reader.readAsArrayBuffer(file)
+  })
+}
 
 // Strip Arabic diacritics/tashkeel for matching
 function normalizeArabic(str) {
@@ -74,12 +133,15 @@ export default function App() {
   const [micAllowed, setMicAllowed] = useState(null)
   const [showResults, setShowResults] = useState(false)
   const [listening, setListening] = useState(false)
+  const [customList, setCustomList] = useState(null)
+  const [importError, setImportError] = useState(null)
+  const [lastReactionTime, setLastReactionTime] = useState(null)
 
   const recognitionRef = useRef(null)
   const sessionIntervalRef = useRef(null)
   const wordIntervalRef = useRef(null)
 
-  const list = ARABIC_LETTERS
+  const list = customList && customList.length > 0 ? customList : ARABIC_LETTERS
   const currentItem = list[currentIndex]
   const isDone = currentIndex >= list.length
 
@@ -104,6 +166,7 @@ export default function App() {
         const match = matchesLetter(transcript, currentItem.name)
         console.log('[Speech]', { recognized: transcript, expected: currentItem.name, match })
         if (match) {
+          setLastReactionTime(wordSeconds)
           setFeedback('correct')
           setResults((r) => [...r, { index: currentIndex, correct: true, time: wordSeconds }])
           if (recognitionRef.current) recognitionRef.current.stop()
@@ -159,6 +222,7 @@ export default function App() {
       setWordSeconds((s) => {
         if (s >= 2) {
           clearInterval(wordIntervalRef.current)
+          setLastReactionTime(3)
           setResults((r) => [...r, { index: currentIndex, correct: false, time: 3, skipped: true }])
           setFeedback('wrong')
           setListening(false)
@@ -224,6 +288,40 @@ export default function App() {
     setResults([])
     setShowResults(false)
     setFeedback(null)
+    setLastReactionTime(null)
+  }
+
+  const handleImportExcel = async (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setImportError(null)
+    try {
+      const items = await parseExcelFile(file)
+      if (items.length === 0) {
+        setImportError('Aucun élément trouvé. Vérifiez les colonnes "letter" ou "word".')
+        return
+      }
+      setCustomList(items)
+      handleReset()
+    } catch (err) {
+      setImportError(err.message || 'Erreur lors de l\'import.')
+    }
+    e.target.value = ''
+  }
+
+  const handleUseDefaultList = () => {
+    setCustomList(null)
+    setImportError(null)
+    handleReset()
+  }
+
+  const handleDownloadSample = () => {
+    const letterData = [['letter', 'name', 'transliteration'], ['ا', 'أَلِف', 'alif'], ['ب', 'بَاء', 'bāʾ']]
+    const wordData = [['word', 'name', 'transliteration'], ['كِتَاب', 'كِتَاب', 'kitāb'], ['مَدْرَسَة', 'مَدْرَسَة', 'madrasa']]
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(letterData), 'letters')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(wordData), 'words')
+    XLSX.writeFile(wb, 'samar_import_sample.xlsx')
   }
 
   const handleNext = () => {
@@ -241,6 +339,7 @@ export default function App() {
 
   const handleManualCorrect = () => {
     if (!currentItem) return
+    setLastReactionTime(wordSeconds)
     setFeedback('correct')
     setResults((r) => [...r, { index: currentIndex, correct: true, time: wordSeconds }])
     setTimeout(() => {
@@ -252,6 +351,7 @@ export default function App() {
 
   const handleManualWrong = () => {
     if (!currentItem) return
+    setLastReactionTime(wordSeconds)
     setFeedback('wrong')
     setResults((r) => [...r, { index: currentIndex, correct: false, time: wordSeconds }])
     setTimeout(() => {
@@ -292,8 +392,15 @@ export default function App() {
               <span className="font-semibold">النتيجة / Score:</span> {correctCount} / {totalCount}
             </p>
             <p>
-              <span className="font-semibold">متوسط الوقت لكل حرف / Temps moyen par lettre:</span>{' '}
-              {avgTime.toFixed(1)} ث
+              <span className="font-semibold">Temps de réaction moyen / متوسط وقت الاستجابة:</span>{' '}
+              {avgTime.toFixed(1)} s
+            </p>
+            <p>
+              <span className="font-semibold">Temps de réaction le plus rapide:</span>{' '}
+              {totalCount > 0
+                ? Math.min(...results.map((r) => r.time ?? 999)).toFixed(1)
+                : '—'}{' '}
+              s
             </p>
           </div>
           <button
@@ -317,6 +424,48 @@ export default function App() {
         <h1 className="font-arabic text-2xl md:text-3xl text-gray-800 mb-6 text-right" dir="rtl">
           إِقْرَأْ أَسْمَاءُ هَذِهِ الْحُرُوف
         </h1>
+
+        {/* Import Excel */}
+        {!isRunning && (
+          <div className="mb-4 p-4 bg-gray-50 rounded-2xl">
+            <p className="text-sm text-gray-600 mb-2 font-sans">
+              Import Excel: colonnes &quot;letter&quot; (حرف) ou &quot;word&quot; (كلمة). Optionnel: &quot;name&quot;, &quot;transliteration&quot;.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <label className="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-amber-800 font-semibold rounded-xl cursor-pointer transition">
+                📂 Importer Excel
+                <input
+                  type="file"
+                  accept=".xlsx,.xls"
+                  onChange={handleImportExcel}
+                  className="hidden"
+                />
+              </label>
+              {customList && (
+                <button
+                  onClick={handleUseDefaultList}
+                  className="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 font-semibold rounded-xl transition"
+                >
+                  Liste par défaut ({ARABIC_LETTERS.length} lettres)
+                </button>
+              )}
+              <button
+                onClick={handleDownloadSample}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition"
+              >
+                📥 Exemple Excel
+              </button>
+            </div>
+            {customList && (
+              <p className="mt-2 text-sm text-green-600 font-sans">
+                ✓ {customList.length} élément(s) importé(s)
+              </p>
+            )}
+            {importError && (
+              <p className="mt-2 text-sm text-red-600 font-sans">{importError}</p>
+            )}
+          </div>
+        )}
 
         {/* Session timer */}
         <div className="bg-gray-100 rounded-2xl p-4 mb-4 text-center">
@@ -349,7 +498,9 @@ export default function App() {
           )}
           {!isRunning && list.length > 0 && (
             <p className="mt-2 text-gray-500 text-sm font-sans">
-              Liste 1 sélectionnée. Clique sur &apos;Démarrer&apos;.
+              {customList
+                ? `${list.length} élément(s) importé(s). Clique sur 'Démarrer'.`
+                : "Liste 1 sélectionnée. Clique sur 'Démarrer'."}
             </p>
           )}
           {currentItem && (
@@ -357,11 +508,17 @@ export default function App() {
               {currentItem.transliteration}
             </p>
           )}
-          {feedback === 'correct' && (
-            <span className="inline-block mt-2 text-4xl animate-slide-up">✅</span>
-          )}
-          {feedback === 'wrong' && (
-            <span className="inline-block mt-2 text-4xl animate-slide-up">❌</span>
+          {feedback && (
+            <div className="mt-2 flex flex-col items-center gap-1">
+              <span className="text-4xl animate-slide-up">
+                {feedback === 'correct' ? '✅' : '❌'}
+              </span>
+              {lastReactionTime != null && (
+                <span className="text-sm text-gray-600 font-sans">
+                  Temps de réaction / وقت الاستجابة: {lastReactionTime} s
+                </span>
+              )}
+            </div>
           )}
         </div>
 
